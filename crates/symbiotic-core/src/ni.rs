@@ -183,6 +183,19 @@ const READ_RUNGS: usize = 15;
 /// waits): between blocks the read looks whether its caller is still there (`read_message`).
 const READ_BLOCK_WAIT: Duration = Duration::from_micros(1_048_576);
 
+/// How long the next data-read block is given, with `left` of the caller's timeout to go. Normally
+/// at most `READ_BLOCK_WAIT`, and never past `left`. An adapter that loses its addressing at standby
+/// (`odd`) gets all that is left in one block, rounded up to a rung by `read_bytes`: such a unit may
+/// not answer a block that outlasts its rung, and the USB wait that then runs out cancels the
+/// transfer, which wedges it.
+fn block_wait(odd: bool, left: Duration) -> Duration {
+    if odd {
+        left.min(Duration::from_micros(LADDER[READ_RUNGS - 1].2))
+    } else {
+        rung_within(left.min(READ_BLOCK_WAIT))
+    }
+}
+
 /// The rung that waits at least `d` (the longest if none does): a write or a serial poll, which
 /// cannot be taken up again where it stopped, may wait longer but does not give up early.
 fn timeout_code(d: Duration) -> u8 {
@@ -645,7 +658,15 @@ impl Pipe {
             BLK_REG_WRITE, 0x01, 0x00, SUBDEV_TNT, REG_AUXMR, AUX_CLEAR_END,
         ];
         terminate(&mut v);
-        let r = self.exchange_until_status(&v, usb_wait(code))?;
+        let started = std::time::Instant::now();
+        trace(|| format!("read asks for {max}, timeout code {code:#04x}, USB wait {} ms", usb_wait(code).as_millis()));
+        let r = match self.exchange_until_status(&v, usb_wait(code)) {
+            Ok(r) => r,
+            Err(e) => {
+                trace(|| format!("read not answered after {} ms", started.elapsed().as_millis()));
+                return Err(e);
+            }
+        };
         let end = find_read_status(&r).ok_or_else(|| io("the read reply carries no status block"))?;
         let mut data = Vec::new();
         let mut i = 0;
@@ -657,7 +678,7 @@ impl Pipe {
         }
         let s = status(&r[end..])?;
         self.ibsta = s.ibsta;
-        trace(|| format!("read want {max} ibsta {:#06x} error {} left {} data {}", s.ibsta, s.error, s.left, data.len()));
+        trace(|| format!("read want {max} ibsta {:#06x} error {} left {} data {} in {} ms", s.ibsta, s.error, s.left, data.len(), started.elapsed().as_millis()));
         data.truncate(max.saturating_sub(s.left) as usize);
         Ok((data, s.ibsta, s.error))
     }
@@ -827,8 +848,9 @@ impl BusOps for NiBus<'_> {
         // what is left, and when the adapter's wait runs out the next asks again for the rest, so the read ends near
         // the caller's timeout. Between operations is where the read is over. No operation waits more than about a
         // second (`READ_BLOCK_WAIT`), so a read whose client has gone ends there instead of holding the adapter for the
-        // rest of a long timeout. A write still rounds up: half a message cannot be taken back, so it may wait longer
-        // but never gives up early.
+        // rest of a long timeout. Neither holds for an adapter that loses its addressing at standby, which is not asked
+        // to time out early (`block_wait`). A write still rounds up: half a message cannot be taken back, so it may
+        // wait longer but never gives up early.
         let deadline = std::time::Instant::now() + timeout_of(tmo_ms);
         let mut first = true;
         loop {
@@ -844,7 +866,8 @@ impl BusOps for NiBus<'_> {
             p.to_data(pad, false)?;
             let max = if p.no_standby { READ_BLOCK_MAX_ODD } else { READ_BLOCK_MAX };
             let want = (count - out.len()).min(max) as u16;
-            let (data, ibsta, err) = p.read_bytes(want, rung_within(left.min(READ_BLOCK_WAIT)), term)?;
+            let wait = block_wait(p.no_standby, left);
+            let (data, ibsta, err) = p.read_bytes(want, wait, term)?;
             let n = data.len();
             out.extend_from_slice(&data);
             match err {
@@ -995,6 +1018,18 @@ mod tests {
         }
         assert_eq!(waits.iter().sum::<Duration>(), ms(5000));
         assert!(waits.len() < 16, "{waits:?}");
+    }
+
+    #[test]
+    fn an_adapter_that_loses_its_addressing_is_not_asked_to_time_out_early() {
+        let s = Duration::from_secs;
+        // Others: about a second a block, whatever the caller's timeout.
+        assert_eq!(block_wait(false, s(10)), READ_BLOCK_WAIT);
+        assert_eq!(block_wait(false, s(86_400)), READ_BLOCK_WAIT);
+        // That one: the rung that covers all that is left, and the USB wait outlasts it.
+        assert_eq!(timeout_code(block_wait(true, s(10))), 0xfd);
+        assert!(usb_wait(timeout_code(block_wait(true, s(10)))) > s(10));
+        assert_eq!(timeout_code(block_wait(true, s(86_400))), 0xff, "the longest rung a read uses");
     }
 
     #[test]
