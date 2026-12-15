@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-curve25519-dalek = "4"
+curve25519-dalek = "5"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
 nusb = "0.2.7"

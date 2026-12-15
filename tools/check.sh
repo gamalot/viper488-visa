@@ -178,8 +178,11 @@ step "dependencies against the RustSec advisories (cargo-audit): no vulnerabilit
 # moves to a newer gtk-rs; our code does not use glib itself.
 #   RUSTSEC-2024-0370  proc-macro-error is unmaintained (a build-time macro of glib-macros)
 #   RUSTSEC-2024-0429  glib's VariantStrIter is unsound
+# And one that is only a line of Cargo.lock: serde_with (under tauri-utils) lists chrono as an optional dependency, which
+# no build here turns on (`cargo tree -i chrono --target all --all-features` prints nothing), so it is never compiled.
+#   RUSTSEC-2026-0543  chrono is unmaintained
 if cargo audit --version >/dev/null 2>&1; then
-    known=(--ignore RUSTSEC-2024-0370 --ignore RUSTSEC-2024-0429)
+    known=(--ignore RUSTSEC-2024-0370 --ignore RUSTSEC-2024-0429 --ignore RUSTSEC-2026-0543)
     if ! cargo audit -q --deny warnings "${known[@]}" 2>"$tmp/audit.err"; then
         if grep -q -i "fetch\|network\|resolve\|could not\|couldn't" "$tmp/audit.err" && [ -d "$HOME/.cargo/advisory-db" ]; then
             # Offline: the copy of the advisories fetched last time, said as such.
@@ -189,7 +192,7 @@ if cargo audit --version >/dev/null 2>&1; then
             cat "$tmp/audit.err"; exit 1
         fi
     fi
-    echo "none beyond the two named"
+    echo "none beyond those named"
 else
     echo "SKIPPED: cargo-audit is not installed (cargo install cargo-audit --locked)"
 fi
