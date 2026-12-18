@@ -56,21 +56,13 @@ fn main() {
 #[cfg(windows)]
 mod win {
     use std::collections::HashSet;
-    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::time::Duration;
+    use symbiotic_core::windev::{self, failed as err, from_wide, key_at, remove_node, run_service, status, wide, Service, Set};
     use windows_sys::core::{GUID, PWSTR};
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
-    use windows_sys::Win32::Foundation::{GetLastError, ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
-    };
-    use windows_sys::Win32::System::Services::{
-        CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus, SC_MANAGER_CONNECT,
-        SERVICE_QUERY_STATUS, SERVICE_STOP,
-        RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
-        SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_STATUS,
-        SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+        RegCloseKey, RegDeleteTreeW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD,
     };
 
     const SERVICE: &str = "SymbioticBind";
@@ -83,30 +75,9 @@ mod win {
     /// USBTMC and USB488 interfaces (IVI-6.2's level that a VISA library may take), whatever the device is.
     const USBTMC: &[&str] = &[r"USB\Class_FE&SubClass_03&Prot_00", r"USB\Class_FE&SubClass_03&Prot_01"];
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
-
-    fn from_wide(b: &[u16]) -> String {
-        String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())])
-    }
-
     /// One line to bind.log; and to the console when `say`.
     fn log(say: bool, msg: &str) {
-        use std::io::Write;
-        if say {
-            println!("{msg}");
-        }
-        let dir = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"Logs\Symbiotic");
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("bind.log");
-        if std::fs::metadata(&p).is_ok_and(|m| m.len() > 1 << 20) {
-            let _ = std::fs::rename(&p, p.with_extension("log.1"));
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let _ = writeln!(f, "{t} pid {} {msg}", std::process::id());
-        }
+        windev::log("bind.log", say, msg);
     }
 
     // ---- The VID/PIDs bound by hand: HKLM\SOFTWARE\Viper488\Symbiotic\WinUsb, a DWORD 1 named VVVV:PPPP each; the device
@@ -114,20 +85,6 @@ mod win {
 
     fn key(write: bool) -> Option<HKEY> {
         key_at(KEY, write)
-    }
-
-    fn key_at(sub: &str, write: bool) -> Option<HKEY> {
-        let mut k: HKEY = std::ptr::null_mut();
-        let path = wide(sub);
-        // SAFETY: valid NUL-terminated path and out pointer.
-        let r = unsafe {
-            if write {
-                RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, std::ptr::null(), &mut k, std::ptr::null_mut())
-            } else {
-                RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut k)
-            }
-        };
-        (r == ERROR_SUCCESS).then_some(k)
     }
 
     pub fn chosen() -> Vec<String> {
@@ -167,33 +124,6 @@ mod win {
 
     // ---- Device nodes.
 
-    struct Set(HDEVINFO);
-    impl Drop for Set {
-        fn drop(&mut self) {
-            // SAFETY: a set this module created.
-            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-        }
-    }
-
-    fn info() -> SP_DEVINFO_DATA {
-        // SAFETY: plain-old-data.
-        let mut d: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
-        d.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
-        d
-    }
-
-    /// A string or multi-string registry property of the device, as its strings.
-    fn prop(set: &Set, d: &SP_DEVINFO_DATA, which: u32) -> Vec<String> {
-        let mut buf = vec![0u16; 2048];
-        let mut need = 0u32;
-        // SAFETY: `buf` holds its length in bytes.
-        let ok = unsafe { SetupDiGetDeviceRegistryPropertyW(set.0, d, which, std::ptr::null_mut(), buf.as_mut_ptr().cast(), (buf.len() * 2) as u32, &mut need) };
-        if ok == 0 {
-            return Vec::new();
-        }
-        buf.split(|&c| c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
-    }
-
     struct Node {
         id: String,
         hardware: Vec<String>,
@@ -203,38 +133,20 @@ mod win {
         service: String,
     }
 
+    /// Every present device node the USB enumerator has, of any class.
     fn nodes() -> Vec<Node> {
-        let usb = wide("USB");
-        // SAFETY: every present device node the USB enumerator has, of any class.
-        let set = Set(unsafe { SetupDiGetClassDevsW(std::ptr::null(), usb.as_ptr(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES) });
-        if set.0 == INVALID_HANDLE_VALUE as HDEVINFO {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for i in 0.. {
-            let mut d = info();
-            // SAFETY: `d` is sized.
-            if unsafe { SetupDiEnumDeviceInfo(set.0, i, &mut d) } == 0 {
-                break;
-            }
-            let mut id = [0u16; 512];
-            // SAFETY: `id` holds its length.
-            if unsafe { SetupDiGetDeviceInstanceIdW(set.0, &d, id.as_mut_ptr(), id.len() as u32, std::ptr::null_mut()) } == 0 {
-                continue;
-            }
-            let (mut status, mut problem) = (0u32, 0u32);
-            // SAFETY: out pointers; the node is present.
-            let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, d.DevInst, 0) };
-            out.push(Node {
-                id: from_wide(&id),
-                hardware: prop(&set, &d, SPDRP_HARDWAREID),
-                compatible: prop(&set, &d, SPDRP_COMPATIBLEIDS),
-                has_driver: !prop(&set, &d, SPDRP_DRIVER).is_empty(),
-                started: cr == CR_SUCCESS && status & DN_STARTED != 0,
-                service: prop(&set, &d, SPDRP_SERVICE).into_iter().next().unwrap_or_default(),
-            });
-        }
-        out
+        let (set, found) = Set::find(None, Some("USB"), DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        found
+            .into_iter()
+            .map(|(id, d)| Node {
+                id,
+                hardware: set.prop(&d, SPDRP_HARDWAREID),
+                compatible: set.prop(&d, SPDRP_COMPATIBLEIDS),
+                has_driver: !set.prop(&d, SPDRP_DRIVER).is_empty(),
+                started: status(d.DevInst).is_some_and(|(started, _)| started),
+                service: set.prop(&d, SPDRP_SERVICE).into_iter().next().unwrap_or_default(),
+            })
+            .collect()
     }
 
     fn is_winusb(n: &Node) -> bool {
@@ -268,18 +180,9 @@ mod win {
 
     /// The in-box winusb.inf's "WinUsb Device" onto this one node.
     fn install(id: &str) -> Result<(), String> {
-        let err = |what: &str| format!("{what} failed: Win32 error {}", unsafe { GetLastError() });
         // SAFETY: an empty set of no class; every call below is given sized structs and this set.
         unsafe {
-            let set = Set(SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()));
-            if set.0 == INVALID_HANDLE_VALUE as HDEVINFO {
-                return Err(err("SetupDiCreateDeviceInfoList"));
-            }
-            let mut d = info();
-            let wid = wide(id);
-            if SetupDiOpenDeviceInfoW(set.0, wid.as_ptr(), std::ptr::null_mut(), 0, &mut d) == 0 {
-                return Err(err("SetupDiOpenDeviceInfo"));
-            }
+            let (set, mut d) = Set::of(id)?;
             // The class driver list holds only INFs of the device's own class: none for a device with no driver yet, so
             // winusb.inf's (USBDevice) is listed; a device on a vendor's driver has that driver's class, and the list would
             // be empty. So the device is put in USBDevice first, as Device Manager does when a driver of another class is
@@ -348,18 +251,9 @@ mod win {
     /// with none, no driver: the node stays where it is (removed and found again, a device passed into a virtual machine
     /// may not come back).
     fn reinstall(id: &str) -> Result<String, String> {
-        let err = |what: &str| format!("{what} failed: Win32 error {}", unsafe { GetLastError() });
         // SAFETY: as in `install`.
         unsafe {
-            let set = Set(SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()));
-            if set.0 == INVALID_HANDLE_VALUE as HDEVINFO {
-                return Err(err("SetupDiCreateDeviceInfoList"));
-            }
-            let mut d = info();
-            let wid = wide(id);
-            if SetupDiOpenDeviceInfoW(set.0, wid.as_ptr(), std::ptr::null_mut(), 0, &mut d) == 0 {
-                return Err(err("SetupDiOpenDeviceInfo"));
-            }
+            let (set, mut d) = Set::of(id)?;
             let mut reboot = 0;
             if SetupDiBuildDriverInfoList(set.0, &mut d, SPDIT_COMPATDRIVER) != 0 && SetupDiSelectBestCompatDrv(set.0, &mut d) != 0 {
                 let mut drv: SP_DRVINFO_DATA_V2_W = std::mem::zeroed();
@@ -498,57 +392,13 @@ mod win {
         }
     }
 
-    /// Stop the service SymbioticBind if it runs, so that it binds nothing more (it would take back a device just given
-    /// away with no driver); waits up to 10 s for it to stop.
-    fn stop_service() {
-        // SAFETY: handles opened here and closed here; SERVICE_STATUS is plain-old-data.
-        unsafe {
-            let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
-            if scm.is_null() {
-                return;
-            }
-            let name = wide(SERVICE);
-            let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_STOP | SERVICE_QUERY_STATUS);
-            if !svc.is_null() {
-                let mut st: SERVICE_STATUS = std::mem::zeroed();
-                ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
-                for _ in 0..100 {
-                    if QueryServiceStatus(svc, &mut st) == 0 || st.dwCurrentState == SERVICE_STOPPED {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                CloseServiceHandle(svc);
-            }
-            CloseServiceHandle(scm);
-        }
-    }
-
-    /// Remove a device node that is not plugged in, so that Windows takes the device for new (and chooses its driver
-    /// afresh) when it comes back.
-    fn forget_node(id: &str) -> Result<(), String> {
-        let err = |what: &str| format!("{what} failed: Win32 error {}", unsafe { GetLastError() });
-        // SAFETY: as in `install`.
-        unsafe {
-            let set = Set(SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()));
-            let mut d = info();
-            let wid = wide(id);
-            if SetupDiOpenDeviceInfoW(set.0, wid.as_ptr(), std::ptr::null_mut(), 0, &mut d) == 0 {
-                return Err(err("SetupDiOpenDeviceInfo"));
-            }
-            if SetupDiCallClassInstaller(DIF_REMOVE, set.0, &d) == 0 {
-                return Err(err("removing the device node"));
-            }
-        }
-        Ok(())
-    }
-
     /// `release`, run by the MSI as SYSTEM when its feature goes: the service stopped, every device node it bound and that
     /// is still on WinUSB given back (one plugged in to the driver Windows chooses for it, a vendor's if there is one, or
     /// none; one not plugged in forgotten, so that it is new to Windows next time), and the key with the VID/PIDs bound by
     /// hand and the nodes bound taken away. Nodes Windows put on WinUSB itself (a Viper488) are not in the list.
     pub fn release() -> i32 {
-        stop_service();
+        // Stopped first, or it would take back a device just given away with no driver.
+        windev::stop_service(SERVICE);
         let present = nodes();
         for id in names(BOUND) {
             match present.iter().find(|n| n.id.eq_ignore_ascii_case(&id)) {
@@ -557,7 +407,7 @@ mod win {
                     Err(e) => log(true, &format!("{id}: not released: {e}")),
                 },
                 Some(n) => log(true, &format!("{id}: left as it is (on {}, not WinUSB any more)", if n.service.is_empty() { "no driver" } else { &n.service })),
-                None => match forget_node(&id) {
+                None => match remove_node(&id) {
                     Ok(()) => log(true, &format!("{id}: not plugged in: its node removed, so it is new to Windows next time")),
                     Err(e) => log(true, &format!("{id}: not plugged in, its node not removed: {e}")),
                 },
@@ -577,71 +427,136 @@ mod win {
 
     // ---- The service.
 
-    static STOP: AtomicBool = AtomicBool::new(false);
-    static HANDLE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
-
-    fn status(state: u32) {
-        let s = SERVICE_STATUS {
-            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-            dwCurrentState: state,
-            dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 },
-            dwWin32ExitCode: 0,
-            dwServiceSpecificExitCode: 0,
-            dwCheckPoint: 0,
-            dwWaitHint: if state == SERVICE_STOP_PENDING { 5000 } else { 0 },
-        };
-        // SAFETY: the handle RegisterServiceCtrlHandlerExW gave.
-        unsafe { SetServiceStatus(HANDLE.load(Ordering::SeqCst) as SERVICE_STATUS_HANDLE, &s) };
-    }
-
-    unsafe extern "system" fn control(code: u32, _: u32, _: *mut core::ffi::c_void, _: *mut core::ffi::c_void) -> u32 {
-        match code {
-            SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
-                status(SERVICE_STOP_PENDING);
-                STOP.store(true, Ordering::SeqCst);
-            }
-            SERVICE_CONTROL_INTERROGATE => {}
-            _ => return 120, // ERROR_CALL_NOT_IMPLEMENTED
-        }
-        0
-    }
-
-    unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
-        let name = wide(SERVICE);
-        // SAFETY: a static handler function and a NUL-terminated name.
-        let h = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), std::ptr::null()) };
-        if h.is_null() {
+    /// Start each signed-in user's daemon again, in that user's session and as that user, if the user has it start at login
+    /// (autostart.rs: the HKCU Run value `Symbiotic`). The installer starts this service at the end of every install and upgrade, which
+    /// ended every user's daemon; without this, its virtual COM ports and shared instruments would not answer until the user signed in
+    /// again or a program used VISA. The daemon started is the one beside this
+    /// program, not whatever the Run value names; one already running makes a second exit by itself (local.rs).
+    fn resume_daemons() {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::RemoteDesktop::{WTSActive, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory, WTSQueryUserToken, WTS_SESSION_INFOW};
+        let Ok(exe) = std::env::current_exe().map(|p| p.with_file_name("symbioticd.exe")) else { return };
+        if !exe.is_file() {
             return;
         }
-        HANDLE.store(h, Ordering::SeqCst);
-        status(SERVICE_RUNNING);
-        log(false, &format!("started, version {}", symbiotic_core::ipc::BUILD));
-        let mut failed = Failed::default();
-        while !STOP.load(Ordering::SeqCst) {
-            pass(&mut failed, false);
-            for _ in 0..20 {
-                if STOP.load(Ordering::SeqCst) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        let mut list: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+        let mut n = 0u32;
+        // SAFETY: the current server (a null handle); the list is freed below.
+        if unsafe { WTSEnumerateSessionsW(std::ptr::null_mut(), 0, 1, &mut list, &mut n) } == 0 {
+            return;
         }
-        log(false, "stopped");
-        status(SERVICE_STOPPED);
+        // SAFETY: WTSEnumerateSessionsW gave `n` entries at `list`.
+        let ids: Vec<u32> = unsafe { std::slice::from_raw_parts(list, n as usize) }
+            .iter()
+            .filter(|x| x.State == WTSActive || x.State == WTSDisconnected)
+            .map(|x| x.SessionId)
+            .collect();
+        // SAFETY: what WTSEnumerateSessionsW allocated.
+        unsafe { WTSFreeMemory(list as _) };
+        for id in ids {
+            let mut tok: HANDLE = std::ptr::null_mut();
+            // SAFETY: LocalSystem may ask for a session's user token; it is closed below.
+            if unsafe { WTSQueryUserToken(id, &mut tok) } == 0 {
+                continue;
+            }
+            let said = start_as(tok, &exe);
+            // SAFETY: the token WTSQueryUserToken gave.
+            unsafe { CloseHandle(tok) };
+            log(false, &format!("session {id}: {said}"));
+        }
+    }
+
+    /// The string SID of the user a token is for.
+    fn sid_of(tok: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
+        let mut buf = vec![0u64; 64];
+        let mut len = 0u32;
+        // SAFETY: a buffer of 512 bytes, aligned for TOKEN_USER; `len` says how much was written.
+        if unsafe { GetTokenInformation(tok, TokenUser, buf.as_mut_ptr() as _, (buf.len() * 8) as u32, &mut len) } == 0 {
+            return None;
+        }
+        // SAFETY: GetTokenInformation wrote a TOKEN_USER at the start of the buffer.
+        let sid = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+        let mut text: PWSTR = std::ptr::null_mut();
+        // SAFETY: a SID the token holds; the string is freed with LocalFree.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return None;
+        }
+        // SAFETY: a NUL-terminated string ConvertSidToStringSidW allocated.
+        let s = unsafe { from_wide(std::slice::from_raw_parts(text, (0..).take_while(|&i| *text.add(i) != 0).count())) };
+        // SAFETY: as above.
+        unsafe { LocalFree(text as _) };
+        Some(s)
+    }
+
+    /// Whether the user `sid` has the daemon start at login (their Run value `Symbiotic`, written by autostart.rs).
+    fn runs_at_login(sid: &str) -> bool {
+        use windows_sys::Win32::System::Registry::{RegQueryValueExW, HKEY_USERS};
+        let k = wide(&format!(r"{sid}\Software\Microsoft\Windows\CurrentVersion\Run"));
+        let v = wide("Symbiotic");
+        let mut h: HKEY = std::ptr::null_mut();
+        // SAFETY: NUL-terminated names; the key is closed below.
+        unsafe {
+            if RegOpenKeyExW(HKEY_USERS, k.as_ptr(), 0, KEY_READ, &mut h) != 0 {
+                return false;
+            }
+            let r = RegQueryValueExW(h, v.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            RegCloseKey(h);
+            r == 0
+        }
+    }
+
+    fn start_as(tok: windows_sys::Win32::Foundation::HANDLE, exe: &std::path::Path) -> String {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+        use windows_sys::Win32::System::Threading::{CreateProcessAsUserW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW};
+        let Some(sid) = sid_of(tok) else { return "no user".into() };
+        if !runs_at_login(&sid) {
+            return format!("{sid} does not start the daemon at login");
+        }
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: the user's token; the block is destroyed below.
+        if unsafe { CreateEnvironmentBlock(&mut env, tok, 0) } == 0 {
+            env = std::ptr::null_mut();
+        }
+        let mut cmd = wide(&format!("\"{}\"", exe.display()));
+        let mut desktop = wide(r"winsta0\default");
+        // SAFETY: plain structures, zero is their empty value.
+        let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop.as_mut_ptr();
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a mutable command line, no handles inherited (a daemon must hold none of its starter's), the user's own
+        // environment; the process and thread handles are closed below.
+        let ok = unsafe {
+            CreateProcessAsUserW(tok, std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env, std::ptr::null(), &si, &mut pi)
+        };
+        let e = unsafe { GetLastError() };
+        if !env.is_null() {
+            // SAFETY: the block CreateEnvironmentBlock made.
+            unsafe { DestroyEnvironmentBlock(env) };
+        }
+        if ok == 0 {
+            return format!("{sid}: the daemon could not be started (error {e})");
+        }
+        // SAFETY: the handles CreateProcessAsUserW gave.
+        unsafe {
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+        }
+        format!("{sid}: the daemon started again (pid {})", pi.dwProcessId)
     }
 
     pub fn service() -> i32 {
-        std::panic::set_hook(Box::new(|i| log(false, &format!("PANIC: {i}"))));
-        let mut name = wide(SERVICE);
-        let table = [
-            SERVICE_TABLE_ENTRYW { lpServiceName: name.as_mut_ptr(), lpServiceProc: Some(service_main) },
-            SERVICE_TABLE_ENTRYW { lpServiceName: std::ptr::null_mut(), lpServiceProc: None },
-        ];
-        // SAFETY: a NULL-terminated table whose name outlives the call (it returns when the service stops).
-        if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
-            eprintln!("symbiotic-bind runs as the service {SERVICE} (the installer sets it up); `symbiotic-bind scan` does one pass here");
-            return 1;
-        }
-        0
+        let mut failed = Failed::default();
+        run_service(Service {
+            name: SERVICE,
+            log: "bind.log",
+            pause: Duration::from_secs(2),
+            started: || drop(std::thread::spawn(resume_daemons)),
+            pass: Box::new(move || pass(&mut failed, false)),
+        })
     }
 }

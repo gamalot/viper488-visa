@@ -1,0 +1,10 @@
+symbioticport.dll: the COM ports Viper488 Symbiotic VISA gives instruments, a user-mode (UMDF 2) driver.
+
+It is vcns/virtual-com 1.0.2 (https://github.com/vcns/virtual-com), Copyright (c) 2026 VCNS Tech Ltd, changed for
+Viper488 Symbiotic VISA in December 2026: its names and identifiers are our own, and the host end is also told how many
+times the COM end has been opened. Portions are adapted from the VirtualSerial2 sample in Microsoft's
+Windows-driver-samples repository (https://github.com/microsoft/Windows-driver-samples), Copyright (c) Microsoft
+Corporation.
+
+Both are under the Microsoft Public License (MS-PL), and so is everything in this folder: see LICENSE.txt. The rest of
+Viper488 Symbiotic VISA is a separate work under its own license.

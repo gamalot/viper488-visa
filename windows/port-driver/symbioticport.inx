@@ -1,0 +1,105 @@
+; SPDX-License-Identifier: MS-PL
+; Copyright (c) 2026 VCNS Tech Ltd
+; Changed for Viper488 Symbiotic VISA (NOTICE.txt)
+; Portions Copyright (c) Microsoft Corporation
+;
+; An instrument as a COM port (UMDF 2 user-mode driver), for programs without VISA. One device per port, made by the
+; service SymbioticPorts (symbiotic-ports.exe), which writes the PortName before the driver is installed on it.
+; tools/build_port_driver.sh fills in @VERSION@ and @DATE@.
+;
+; Install sections adapted from Microsoft's VirtualSerial2 sample (Windows-driver-samples, MS-PL).
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Ports
+ClassGuid   = {4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+CatalogFile = symbioticport.cat
+DriverVer   = @DATE@,@VERSION@
+PnpLockdown = 1
+
+[Manufacturer]
+%Provider% = Symbiotic, NTamd64.10.0...17763, NTamd64.10.0...22000
+
+; Windows 10 1809 and later
+[Symbiotic.NTamd64.10.0...17763]
+%DeviceName% = Port_Install, Root\SymbioticPort
+
+; Windows 11, which has WUDFRD.inf
+[Symbiotic.NTamd64.10.0...22000]
+%DeviceName% = Port_Install_Win11, Root\SymbioticPort
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+symbioticport.dll = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[DriverCopy]
+symbioticport.dll
+
+; ---- Windows 11 ----
+
+[Port_Install_Win11.NT]
+CopyFiles = DriverCopy
+Include   = WUDFRD.inf
+Needs     = WUDFRD.NT
+
+[Port_Install_Win11.NT.hw]
+AddReg  = Port_DeviceType
+Include = WUDFRD.inf
+Needs   = WUDFRD.NT.HW
+
+[Port_Install_Win11.NT.Services]
+Include = WUDFRD.inf
+Needs   = WUDFRD.NT.Services
+
+[Port_Install_Win11.NT.Wdf]
+UmdfService                = SymbioticPort, Port_Umdf
+UmdfServiceOrder           = SymbioticPort
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfFileObjectPolicy       = AllowNullAndUnknownFileObjects
+UmdfFsContextUsePolicy     = CannotUseFsContexts
+
+; ---- Windows 10 ----
+
+[Port_Install.NT]
+CopyFiles = DriverCopy
+
+[Port_Install.NT.hw]
+AddReg = Port_DeviceType
+
+[Port_Install.NT.Services]
+AddService = WUDFRd, 0x000001fa, WUDFRD_ServiceInstall
+
+[Port_Install.NT.Wdf]
+UmdfService                = SymbioticPort, Port_Umdf
+UmdfServiceOrder           = SymbioticPort
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfFileObjectPolicy       = AllowNullAndUnknownFileObjects
+UmdfFsContextUsePolicy     = CannotUseFsContexts
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+; ---- Both ----
+
+[Port_Umdf]
+UmdfLibraryVersion = 2.25.0
+ServiceBinary      = %13%\symbioticport.dll
+
+[Port_DeviceType]
+HKR,,DeviceType,0x10001,0x0000001b  ; FILE_DEVICE_SERIAL_PORT
+
+[Strings]
+Provider   = "Viper488"
+DeviceName = "Symbiotic virtual COM port"
+DiskName   = "Symbiotic virtual COM port"
+WudfRdName = "Windows Driver Foundation - User-mode Driver Framework Reflector"

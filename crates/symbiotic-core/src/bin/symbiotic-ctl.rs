@@ -21,8 +21,8 @@
 //!     symbiotic-ctl alias [list | add NAME RESOURCE | remove NAME | bind NAME | unbind NAME]   (aliases for resource names)
 //!     symbiotic-ctl bridge [list | add PORT [prologix|ar488] | remove PORT]   (PORT: COMn, or /dev/tty... on Linux)
 //!                                                           (serial ports that are Prologix/AR488 GPIB boards)
-//!     symbiotic-ctl port [list | add NAME INSTRUMENT [read=query|always] [timeout=MS] | set NAME ... | remove NAME]
-//!                                                           (an instrument as a virtual serial port, for programs without VISA; Linux, macOS)
+//!     symbiotic-ctl port [list | add NAME INSTRUMENT [read=query|always] [timeout=MS] [com=COMn] | set NAME ... | remove NAME]
+//!                                                           (an instrument as a virtual serial port, for programs without VISA; com= on Windows)
 //!     symbiotic-ctl share [status | join CODE [NAME] | on | off | add ALIAS | remove ALIAS | ping ALIAS | usage [-n N] | follow [on|off] | autostart [on|off] | group [list | set ALIAS RESOURCE [--keep-unit] | bind ALIAS | remove ALIAS | adopt [ALIAS...]] | pictures [sync | adopt]]
 //!     symbiotic-ctl share registry COMMAND...               (the registry in this machine's daemon: token, members, claims, revoke, takeover)
 //!     symbiotic-ctl trace [status | on | off | clear | show [-f]]   (I/O trace: what every program's VISA calls did)
@@ -654,9 +654,19 @@ fn bridge(args: &[String]) {
 fn port(args: &[String]) {
     use symbiotic_core::{autostart, vport};
     let show = |p: &vport::Port| {
-        let link = p.link().map(|l| l.display().to_string()).unwrap_or_default();
-        let there = if std::fs::symlink_metadata(&link).is_ok() { "" } else { "  (not there: symbiotic-ctl log says why, if the daemon runs)" };
-        println!("  {link}  {}  read={} timeout={}{there}", p.resource, if p.always { "always" } else { "query" }, p.timeout_ms);
+        #[cfg(windows)]
+        let (at, trouble) = match p.com {
+            Some(n) => (format!("{}  COM{n}", p.name), vport::host::trouble(n)),
+            None => (p.name.clone(), Some(format!("no COM port: symbiotic-ctl port set {} com=COM20", p.name))),
+        };
+        #[cfg(not(windows))]
+        let (at, trouble) = {
+            let link = p.link().map(|l| l.display().to_string()).unwrap_or_default();
+            let there = std::fs::symlink_metadata(&link).is_ok();
+            (link, (!there).then(|| "not there: symbiotic-ctl log says why, if the daemon runs".to_string()))
+        };
+        let trouble = trouble.map(|t| format!("  ({t})")).unwrap_or_default();
+        println!("  {at}  {}  read={} timeout={}{trouble}", p.resource, if p.always { "always" } else { "query" }, p.timeout_ms);
     };
     // Written; then a daemon that keeps the ports, now and at login.
     let store = |name: &str, p: Option<&vport::Port>| {
@@ -677,25 +687,42 @@ fn port(args: &[String]) {
         let name = name.unwrap_or_else(|| usage());
         vport::load().into_iter().find(|p| p.name == *name).unwrap_or_else(|| fail(1, &format!("there is no port {name:?} (symbiotic-ctl port list)")))
     };
-    let changed = |p: vport::Port| {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let changed = |mut p: vport::Port| {
+        let others = vport::load();
+        #[cfg(windows)]
+        {
+            if !vport::host::driver_installed() {
+                fail(4, vport::host::NO_DRIVER);
+            }
+            p.com = p.com.or_else(|| vport::host::free(&others));
+            if let Some((n, who)) = p.com.and_then(|n| Some((n, vport::host::taken(n)?))) {
+                fail(1, &format!("COM{n} belongs to {who}"));
+            }
+        }
+        p.check(&others).unwrap_or_else(|e| fail(1, &e));
         // When the link was made: the terminal it points to can get the number of the one before.
+        #[cfg(not(windows))]
         let made = || p.link().and_then(|l| std::fs::symlink_metadata(l).ok()).and_then(|m| m.modified().ok());
-        let before = made().filter(|_| !vport::load().contains(&p));
+        #[cfg(not(windows))]
+        let before = made().filter(|_| !others.contains(&p));
+        #[cfg(not(windows))]
+        let (looks, there) = (50, || made().is_some_and(|t| Some(t) != before));
+        #[cfg(windows)] // a service makes the COM port, and Windows takes a few seconds to install it
+        let (looks, there) = (200, || p.com.is_some_and(|n| vport::host::trouble(n).is_none()));
         store(&p.name, Some(&p));
         let c = Client::connect(None).unwrap_or_else(|e| fail(4, &format!("the port is configured, but the daemon could not be started: {e}")));
-        // The daemon looks at the file once a second.
-        for _ in 0..50 {
+        // The daemon looks at the file once a second: before that a changed port is still the old one.
+        std::thread::sleep(std::time::Duration::from_millis(if cfg!(windows) { 1500 } else { 0 }));
+        for _ in 0..looks {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if made().is_some_and(|t| Some(t) != before) {
+            if there() {
                 break;
             }
         }
         drop(c);
         show(&p);
     };
-    if !vport::SUPPORTED {
-        fail(4, "there are no virtual serial ports on Windows: a COM port needs a driver");
-    }
     match args.first().map(String::as_str) {
         None | Some("list") => {
             println!("{}", vport::path().map(|p| p.display().to_string()).unwrap_or_default());
@@ -902,7 +929,7 @@ fn span(s: u64) -> String {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: symbiotic-ctl list\n       symbiotic-ctl [--board N] speed [low|normal|high]\n       symbiotic-ctl [--board N] ren [on|off]\n       symbiotic-ctl [--board N] bus [MAX-AGE-SECONDS]\n       symbiotic-ctl [--board N] forget\n       symbiotic-ctl stop\n       symbiotic-ctl clients\n       symbiotic-ctl locks\n       symbiotic-ctl lan [list | add NAME | remove NAME | discover [on|off] | scan [GATEWAY-IP]]\n       symbiotic-ctl usb\n       symbiotic-ctl serial\n       symbiotic-ctl alias [list | add NAME RESOURCE | remove NAME | bind NAME | unbind NAME]\n       symbiotic-ctl bridge [list | add PORT [prologix|ar488] | remove PORT]   (PORT: COMn, or /dev/tty... on Linux)\n       symbiotic-ctl port [list | add NAME INSTRUMENT [read=query|always] [timeout=MS] | set NAME [read=...] [timeout=...] | remove NAME]\n       symbiotic-ctl share [status | join CODE [NAME] | on | off | add ALIAS | remove ALIAS | ping ALIAS | usage [-n N] | follow [on|off] | autostart [on|off] | group [list | set ALIAS RESOURCE [--keep-unit] | bind ALIAS | remove ALIAS | adopt [ALIAS...]] | pictures [sync | adopt] | registry COMMAND...]\n       symbiotic-ctl trace [status | on | off | clear | show [-f]]\n       symbiotic-ctl log [-n LINES] [-f]\n       symbiotic-ctl diag [FOLDER]");
+    eprintln!("usage: symbiotic-ctl list\n       symbiotic-ctl [--board N] speed [low|normal|high]\n       symbiotic-ctl [--board N] ren [on|off]\n       symbiotic-ctl [--board N] bus [MAX-AGE-SECONDS]\n       symbiotic-ctl [--board N] forget\n       symbiotic-ctl stop\n       symbiotic-ctl clients\n       symbiotic-ctl locks\n       symbiotic-ctl lan [list | add NAME | remove NAME | discover [on|off] | scan [GATEWAY-IP]]\n       symbiotic-ctl usb\n       symbiotic-ctl serial\n       symbiotic-ctl alias [list | add NAME RESOURCE | remove NAME | bind NAME | unbind NAME]\n       symbiotic-ctl bridge [list | add PORT [prologix|ar488] | remove PORT]   (PORT: COMn, or /dev/tty... on Linux)\n       symbiotic-ctl port [list | add NAME INSTRUMENT [read=query|always] [timeout=MS] [com=COMn] | set NAME [read=...] [timeout=...] [com=...] | remove NAME]\n       symbiotic-ctl share [status | join CODE [NAME] | on | off | add ALIAS | remove ALIAS | ping ALIAS | usage [-n N] | follow [on|off] | autostart [on|off] | group [list | set ALIAS RESOURCE [--keep-unit] | bind ALIAS | remove ALIAS | adopt [ALIAS...]] | pictures [sync | adopt] | registry COMMAND...]\n       symbiotic-ctl trace [status | on | off | clear | show [-f]]\n       symbiotic-ctl log [-n LINES] [-f]\n       symbiotic-ctl diag [FOLDER]");
     std::process::exit(1)
 }
 

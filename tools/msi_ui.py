@@ -221,7 +221,7 @@ on("FilesInUse", "Retry", ("EndDialog", "Retry"))
 on("FilesInUse", "Ignore", ("EndDialog", "Ignore"))
 on("FilesInUse", "Exit", ("EndDialog", "Exit"))
 
-FEATURE_ORDER = ["Runtime", "UsbtmcWinUsb", "RegisterVisa", "RegisterVisaNet", "RegisterVisaCom"]
+FEATURE_ORDER = ["Runtime", "UsbtmcWinUsb", "VirtualPorts", "RegisterVisa", "RegisterVisaNet", "RegisterVisaCom"]
 
 text_styles = [("SymTitle", "Segoe UI", 12, None, 1), ("SymNormal", "Segoe UI", 9, None, 0)]
 
@@ -301,6 +301,9 @@ action_text = [
     ("UnregisterCom", "Unregistering the VISA COM implementation", ""),
     ("InstallUsbtmc", "Installing the WinUSB driver package for USBTMC instruments", ""),
     ("UninstallUsbtmc", "Removing the WinUSB driver package for USBTMC instruments", ""),
+    ("InstallPortDriver", "Installing the virtual COM port driver", ""),
+    ("ReleasePorts", "Removing the virtual COM ports", ""),
+    ("UninstallPortDriver", "Removing the virtual COM port driver", ""),
     ("InstallWebView2", "Installing Microsoft WebView2", ""),
 ]
 

@@ -377,8 +377,17 @@ pub struct Found {
     pub device: String,
 }
 
-/// The serial ports, by number. Opens nothing.
+/// The serial ports, by number. Opens nothing. Not our own virtual ones (vport.rs): each is an instrument listed already.
 pub fn list() -> Result<Vec<Found>, Error> {
+    let mut l = all()?;
+    if cfg!(windows) {
+        let ours: Vec<u16> = crate::vport::load().iter().filter_map(|p| p.com).collect();
+        l.retain(|f| !ours.contains(&f.n));
+    }
+    Ok(l)
+}
+
+pub(crate) fn all() -> Result<Vec<Found>, Error> {
     let mut l = os::list()?;
     l.sort_by_key(|f| f.n);
     l.dedup_by_key(|f| f.n);

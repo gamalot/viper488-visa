@@ -135,14 +135,20 @@ while the port is open. How a read or write ends (`VI_ATTR_ASRL_END_IN`/`END_OUT
 `VI_PROT_4882_STRS`, `viReadSTB`, `viAssertTrigger` and `viClear` send `*STB?`, `*TRG` and `*CLS`;
 otherwise `viClear` sends a break.
 
-## Virtual serial ports (Linux and macOS)
+## Virtual serial ports
 
-For a program that knows serial ports and not VISA, `symbiotic-ctl port add k2000 GPIB0::16::INSTR` makes the
-instrument the serial port `~/.symbiotic/ports/k2000` (a pseudo-terminal the daemon keeps; GPIB and USBTMC
-instruments). A line goes to the instrument; one with a `?` outside quotes is a query, whose answer comes back. The
-baud rate does not matter; take 8 data bits and no parity. The port is not in a program's list of ports: type its
-path. `symbiotic-ctl log` says why a query got no answer, and `symbiotic-ctl port remove k2000` takes the port away.
-While there is a port the daemon keeps running and starts when you log in.
+For a program that knows serial ports and not VISA, `symbiotic-ctl port add k2000 GPIB0::16::INSTR` gives a GPIB or
+USBTMC instrument a serial port of its own:
+
+- **Linux and macOS**: `~/.symbiotic/ports/k2000`, a pseudo-terminal the daemon keeps. It is not in a program's list of
+  ports: type its path. It has no CTS or DSR lines.
+- **Windows**: a COM port, the lowest one free or the one `com=COM20` asks for, there again after a restart. It needs the
+  installer's feature **Virtual COM ports** (see [Installing](#installing)), then no administrator rights.
+
+A line goes to the instrument; one with a `?` outside quotes is a query, whose answer comes back. The baud rate does not
+matter; take 8 data bits and no parity. Text only. `symbiotic-ctl log` says why a query got no answer, `symbiotic-ctl port`
+lists the ports, and `symbiotic-ctl port remove k2000` takes one away. While there is a port the daemon keeps running and
+starts when you log in.
 
 ## The VISA API
 
@@ -236,7 +242,7 @@ the daemon opens that adapter), the LAN instrument list, the bridges and the ali
     symbiotic-ctl lan scan                                   # find LAN instruments now
     symbiotic-ctl usb                                        # the USBTMC instruments, and which are ours
     symbiotic-ctl serial                                     # the serial ports (opens none)
-    symbiotic-ctl port add k2000 GPIB0::16::INSTR            # an instrument as a virtual serial port (Linux, macOS)
+    symbiotic-ctl port add k2000 GPIB0::16::INSTR            # an instrument as a virtual serial port (Windows: com=COMn chooses it)
     symbiotic-ctl serial set COM3 baud=115200 [data= parity= stop= flow=]   # a port's default settings
     symbiotic-ctl bridge [list | add COMn [prologix|ar488] | remove COMn]   # Prologix/AR488 bridges
     symbiotic-ctl alias [list | add NAME RESOURCE | remove NAME | bind NAME | unbind NAME]   # aliases: viOpen("DMM")
@@ -272,6 +278,13 @@ Features:
   is `%SystemRoot%\Logs\Symbiotic\bind.log`. Untick it on the features page if you do not want it.
   (Versions before 0.1.307 did this with a driver package signed by a certificate made on the computer;
   upgrading removes both.)
+- **Virtual COM ports** (off by default; not offered on Windows on Arm): the COM ports of `symbiotic-ctl port`. Windows
+  loads only a signed driver, and this one (a user-mode driver) is not signed by Microsoft, so the installer makes a
+  certificate on your computer, adds it to the computer's **Trusted Root Certification Authorities** and **Trusted
+  Publishers**, signs the driver with it and deletes its private key at once: nothing else can be signed with it. The service
+  **Symbiotic virtual COM ports** (`SymbioticPorts`) makes the ports. Removing the feature, or uninstalling, takes the ports,
+  the driver, the service and the certificate away; close the programs that have such a port open first, or its number stays
+  in use until Windows restarts. Its logs are `ports.log` and `port-driver.log` in `%SystemRoot%\Logs\Symbiotic`.
 - **Register with the IVI VISA router**, **Register the VISA.NET implementation**, **Register the VISA COM
   implementation** (off by default): make programs that find VISA through the IVI shared components find
   this one. Think before turning them on: every program that scans the system's VISA then reaches your
@@ -279,14 +292,14 @@ Features:
 
 A silent install chooses the features by name:
 
-    msiexec /i symbiotic-visa-<v>-windows-x64.msi /qn ADDLOCAL=Runtime,UsbtmcWinUsb,RegisterVisa,RegisterVisaNet,RegisterVisaCom
+    msiexec /i symbiotic-visa-<v>-windows-x64.msi /qn ADDLOCAL=Runtime,UsbtmcWinUsb,VirtualPorts,RegisterVisa,RegisterVisaNet,RegisterVisaCom
 
 **Windows on Arm.** Windows on an ARM computer runs ARM programs and also emulated x64 and 32-bit x86 ones.
 In the ARM package `visa64.dll` is one *ARM64X* file that ARM programs and emulated x64 programs both load by
 name (an x64 program's VISA calls run as native code); `visa32.dll` is the same 32-bit library as on x64; the
 daemon, Symbiotic Explorer and `symbiotic-ctl` are ARM programs. The three registrations are not offered:
 there are no IVI shared components for Windows on Arm. Windows on Arm accepts no driver package Microsoft has
-not signed, which is why devices are bound to Windows' own WinUSB.
+not signed, which is why devices are bound to Windows' own WinUSB, and why virtual COM ports are not offered.
 
 pyvisa needs no path once the router registration is on (its default library is the router); before that,
 give it `C:\Program Files\Symbiotic\visa64.dll`. Never copy the DLL over `C:\Windows\System32\visa64.dll`:
@@ -366,5 +379,6 @@ A Linux build of the whole workspace needs WebKitGTK's headers for Symbiotic Exp
 
 ## License
 
-MIT (`LICENSE`). The Keysight 82357B firmware image is not part of this project and is not distributed with
+MIT (`LICENSE`), except the virtual COM port driver in `windows/port-driver`, which is under the Microsoft Public License
+(MS-PL), as is what it comes from: vcns/virtual-com and Microsoft's VirtualSerial2 sample (`NOTICE.txt` there). The Keysight 82357B firmware image is not part of this project and is not distributed with
 it (`firmware/README.md`).

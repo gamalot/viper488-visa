@@ -37,7 +37,7 @@ if cargo xwin --version >/dev/null 2>&1; then
     RUSTFLAGS="-D warnings -C target-feature=+crt-static" cargo xwin build -q --release --target x86_64-pc-windows-msvc
     # No Windows binary depends on a C runtime DLL (.cargo/config.toml): none is installed, and one in a program's
     # own folder is not ours to bind to.
-    for f in target/x86_64-pc-windows-msvc/release/{visa64.dll,symbioticd.exe,symbiotic-ctl.exe,symbiotic-bind.exe,symbiotic-explorer.exe,symbiotic-quiet.exe}; do
+    for f in target/x86_64-pc-windows-msvc/release/{visa64.dll,symbioticd.exe,symbiotic-ctl.exe,symbiotic-bind.exe,symbiotic-ports.exe,symbiotic-explorer.exe,symbiotic-quiet.exe}; do
         n=$(llvm-readobj --coff-imports "$f" | grep -ciE 'Name: (vcruntime|msvcp|ucrtbase|api-ms-win-crt)' || true)
         [ "$n" = 0 ] || { echo "$f imports a C runtime DLL ($n): crt-static (.cargo/config.toml) is not in effect"; exit 1; }
     done
@@ -89,12 +89,12 @@ fi
 
 step "the MSI (wixl, for all users), with what it must hold and never the Keysight firmware"
 if command -v wixl >/dev/null && cargo xwin --version >/dev/null 2>&1 && command -v dotnet.exe >/dev/null; then
-    want="MicrosoftEdgeWebview2Setup.exe Symbiotic.Visa.deps.json Symbiotic.Visa.dll Symbiotic.Visa.dll Symbiotic.VisaCom.dll register-visa.ps1 register-visacom.ps1 register-visanet.ps1 symbiotic-bind.exe symbiotic-ctl.exe symbiotic-explorer.exe symbiotic-quiet.exe symbioticd.exe usbtmc-winusb.ps1 visa.h visa32.dll visa32.lib visa64.dll visa64.lib visatype.h winusb-bind.ps1 winusb-unbind.ps1 "
+    want="LICENSE.txt MicrosoftEdgeWebview2Setup.exe NOTICE.txt Symbiotic.Visa.deps.json Symbiotic.Visa.dll Symbiotic.Visa.dll Symbiotic.VisaCom.dll port-driver.ps1 register-visa.ps1 register-visacom.ps1 register-visanet.ps1 symbiotic-bind.exe symbiotic-ctl.exe symbiotic-explorer.exe symbiotic-ports.exe symbiotic-quiet.exe symbioticd.exe symbioticport.dll symbioticport.inf usbtmc-winusb.ps1 visa.h visa32.dll visa32.lib visa64.dll visa64.lib visatype.h winusb-bind.ps1 winusb-unbind.ps1 "
     msi=$(tools/build_msi.sh | tail -1)
     files=$(msiinfo export "$msi" File | tail -n +4 | cut -f3 | sort | tr '\n' ' ')
     [ "$files" = "$want" ] || { echo "$msi holds: $files"; exit 1; }
     # The binaries are versioned in the MSI as in their resources (tools/winres.rs), the rest not.
-    vers=$(msiinfo export "$msi" File | tail -n +4 | awk -F'\t' '$3 ~ /\.(dll|exe)$/ && $3 !~ /Webview2/ { print $5 }' | sort -u)
+    vers=$(msiinfo export "$msi" File | tail -n +4 | awk -F'\t' '$3 ~ /\.(dll|exe)$/ && $3 !~ /Webview2|symbioticport/ { print $5 }' | sort -u)
     want_ver="$(basename "$msi" .msi | sed 's/^symbiotic-visa-//; s/-windows-x64$//').0"
     [ "$vers" = "$want_ver" ] || { echo "$msi's binaries are versioned '$vers', not $want_ver"; exit 1; }
     # For all users, and taken back out of the system's PATH on uninstall.
@@ -106,7 +106,7 @@ if command -v wixl >/dev/null && cargo xwin --version >/dev/null 2>&1 && command
         || { echo "$msi does not run the WebView2 bootstrapper, or runs it unconditionally"; exit 1; }
     # The registrations are there but off unless asked for (Level 1000).
     regs=$(msiinfo export "$msi" Feature | tail -n +4 | awk -F'\t' '$6 == 1000 { print $1 }' | sort | tr '\n' ' ')
-    [ "$regs" = "RegisterVisa RegisterVisaCom RegisterVisaNet " ] || { echo "$msi's optional registrations: '$regs'"; exit 1; }
+    [ "$regs" = "RegisterVisa RegisterVisaCom RegisterVisaNet VirtualPorts " ] || { echo "$msi's optional registrations: '$regs'"; exit 1; }
     # Devices without a driver onto WinUSB: the service SymbioticBind, on by default (Level 1), as LocalSystem, started at
     # boot; the USBTMC package of earlier versions taken away with its feature.
     msiinfo export "$msi" Feature | tail -n +4 | awk -F'\t' '$1 == "UsbtmcWinUsb" && $6 == 1' | grep -q . \
@@ -114,6 +114,14 @@ if command -v wixl >/dev/null && cargo xwin --version >/dev/null 2>&1 && command
     msiinfo export "$msi" ServiceInstall | tail -n +4 | awk -F'\t' '$2 == "SymbioticBind" && $4 == 16 && $5 == 2 && $9 == "LocalSystem" && $12 == "BindService"' | grep -q . \
         || { echo "$msi does not install the service SymbioticBind (own process, automatic, LocalSystem)"; exit 1; }
     msiinfo export "$msi" FeatureComponents | grep -qP '^UsbtmcWinUsb\tBindService\r?$' || { echo "$msi's service is not UsbtmcWinUsb's"; exit 1; }
+    # The virtual COM ports: only when chosen (a root certificate comes with them), the service and the driver together; the ports
+    # taken away before the driver, and the driver before its files.
+    msiinfo export "$msi" ServiceInstall | tail -n +4 | awk -F'\t' '$2 == "SymbioticPorts" && $4 == 16 && $5 == 2 && $9 == "LocalSystem" && $12 == "PortsService"' | grep -q . \
+        || { echo "$msi does not install the service SymbioticPorts (own process, automatic, LocalSystem)"; exit 1; }
+    [ "$(msiinfo export "$msi" FeatureComponents | tr -d '\r' | grep -P '\t(PortsService|PortDriver)$' | sort | tr '\t\n' '  ')" = "VirtualPorts PortDriver VirtualPorts PortsService " ] \
+        || { echo "$msi's virtual COM port driver is not VirtualPorts' alone"; exit 1; }
+    msiinfo export "$msi" InstallExecuteSequence | tr -d '\r' | awk -F'\t' '$1 == "InstallPortDriver" && $2 == "&VirtualPorts=3 OR (REINSTALL AND !VirtualPorts=3)" { i = 1 } $1 == "ReleasePorts" { r = $3 } $1 == "UninstallPortDriver" { u = $3 } END { exit !(i && r > 1500 && r < u && u < 3500) }' \
+        || { echo "$msi does not install and take away the virtual COM port driver in order"; exit 1; }
     msiinfo export "$msi" InstallExecuteSequence | grep -P '^RemoveOldUsbtmc\t&UsbtmcWinUsb=3\t' | grep -q . \
         || { echo "$msi does not take the old USBTMC package away with its feature"; exit 1; }
     # What runs the installed scripts on the way out, and stops the daemons, must come before RemoveFiles (3500) and
@@ -147,6 +155,34 @@ if command -v wixl >/dev/null && cargo xwin --version >/dev/null 2>&1 && command
     echo "$msi: $files(binaries $want_ver; off by default: $regs)"
 else
     echo "SKIPPED: wixl (apt install wixl), cargo-xwin or dotnet.exe (the .NET SDK on Windows) is not installed"
+fi
+
+step "the Windows on Arm MSI: ARM64 programs, one ARM64X visa64.dll, no registrations offered"
+# build_arm64x.sh itself holds the DLL to ARM64X, the same exports in both views and no VC runtime DLL among its imports.
+if command -v wixl >/dev/null && cargo xwin --version >/dev/null 2>&1 && command -v dotnet.exe >/dev/null; then
+    msi=$(tools/build_msi.sh arm64 | tail -1)
+    files=$(msiinfo export "$msi" File | tail -n +4 | cut -f3 | sort | tr '\n' ' ')
+    [ "$files" = "$want" ] || { echo "$msi holds: $files (want the x64 MSI's: $want)"; exit 1; }
+    vers=$(msiinfo export "$msi" File | tail -n +4 | awk -F'\t' '$3 ~ /\.(dll|exe)$/ && $3 !~ /Webview2|symbioticport/ { print $5 }' | sort -u)
+    want_ver="$(basename "$msi" .msi | sed 's/^symbiotic-visa-//; s/-windows-arm64$//').0"
+    [ "$vers" = "$want_ver" ] || { echo "$msi's binaries are versioned '$vers', not $want_ver"; exit 1; }
+    # No IVI shared components exist on Windows on Arm: the registrations are there but never offered (Level 0).
+    regs=$(msiinfo export "$msi" Feature | tail -n +4 | awk -F'\t' '$6 == 0 { print $1 }' | sort | tr '\n' ' ')
+    [ "$regs" = "RegisterVisa RegisterVisaCom RegisterVisaNet VirtualPorts " ] || { echo "$msi's registrations not offered: '$regs'"; exit 1; }
+    msiinfo export "$msi" Feature | tail -n +4 | awk -F'\t' '$1 == "UsbtmcWinUsb" && $6 == 1' | grep -q . \
+        || { echo "$msi has no UsbtmcWinUsb feature on by default"; exit 1; }
+    # What is staged: the programs native ARM64 with the C runtime linked in; visa64.dll ARM64X with every declared
+    # function (its Universal CRT is Windows' own, so api-ms-win-crt imports are expected there).
+    for f in target/aarch64-pc-windows-msvc/release/{symbioticd,symbiotic-ctl,symbiotic-bind,symbiotic-ports,symbiotic-explorer,symbiotic-quiet}.exe; do
+        [ "$(llvm-readobj --file-headers "$f" | grep -cE 'Machine: IMAGE_FILE_MACHINE_ARM64( |$)')" -gt 0 ] || { echo "$f is not ARM64"; exit 1; }
+        n=$(llvm-readobj --coff-imports "$f" | grep -ciE 'Name: (vcruntime|msvcp|ucrtbase|api-ms-win-crt)' || true)
+        [ "$n" = 0 ] || { echo "$f imports a C runtime DLL ($n): crt-static (.cargo/config.toml) is not in effect"; exit 1; }
+    done
+    python3 tools/check_exports.py target/arm64x/release/visa64.dll include/visa.h
+    ARCH=arm64 tools/build_c_api.sh "$tmp/c_api_arm64.exe" >/dev/null && echo "tests/c_api.c builds and links for ARM64"
+    echo "$msi: binaries $want_ver; not offered: $regs"
+else
+    echo "SKIPPED: wixl, cargo-xwin or dotnet.exe is not installed"
 fi
 
 step "the Linux package (.deb): what it must hold, glibc 2.34 at most, never the Keysight firmware"

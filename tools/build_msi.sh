@@ -41,9 +41,12 @@ else
 fi
 SYMBIOTIC_PROFILE=$profile tools/build_visa32.sh >/dev/null
 tools/build_dotnet.sh >/dev/null
+tools/build_port_driver.sh >/dev/null
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/include" "$stage/windows" "$stage/dotnet"
-cp "$REL/symbioticd.exe" "$REL/symbiotic-ctl.exe" "$REL/symbiotic-explorer.exe" "$REL/symbiotic-bind.exe" "$stage/"
+cp "$REL/symbioticd.exe" "$REL/symbiotic-ctl.exe" "$REL/symbiotic-explorer.exe" "$REL/symbiotic-bind.exe" "$REL/symbiotic-ports.exe" "$stage/"
+# The virtual COM port driver, x64: not offered on Windows on Arm, where it is only in the package (symbiotic.wxs).
+cp -r target/port-driver "$stage/port-driver"
 # On Windows on Arm one ARM64X visa64.dll serves programs emulated as x64 (its ARM64EC half) and ARM64 ones alike.
 if [ "$arch" = arm64 ]; then
     cp "target/arm64x/$profile/visa64.dll" "target/arm64x/$profile/visa64.lib" "$stage/"
@@ -61,7 +64,7 @@ fi
 file "$wv2" | grep -q 'PE32 executable' || { echo "$wv2 is not a Windows executable"; exit 1; }
 cp "$REL32/visa32.dll" "$REL32/visa32.lib" "$stage/"
 cp include/visa.h include/visatype.h "$stage/include/"
-cp windows/winusb-bind.ps1 windows/winusb-unbind.ps1 windows/usbtmc-winusb.ps1 windows/register-visa.ps1 windows/register-visanet.ps1 windows/register-visacom.ps1 "$wv2" "$stage/windows/"
+cp windows/winusb-bind.ps1 windows/winusb-unbind.ps1 windows/usbtmc-winusb.ps1 windows/port-driver.ps1 windows/register-visa.ps1 windows/register-visanet.ps1 windows/register-visacom.ps1 "$wv2" "$stage/windows/"
 # What the installer's console commands are started through, so that none opens a window (symbiotic.wxs).
 cp "$REL/symbiotic-quiet.exe" "$stage/windows/"
 cp -r target/dotnet/net462 target/dotnet/net6.0 "$stage/dotnet/"
@@ -75,7 +78,7 @@ wixl -a x64 -D Version="$version" -D Src="$stage" -D Arch="$arch" -o "$out" wind
 # written in here and the table put back.
 idt=$(mktemp -d); trap 'rm -rf "$stage" "$idt"' EXIT
 msiinfo export "$out" File > "$idt/File.idt"
-awk -F'\t' -v OFS='\t' -v ver="$version.0" 'NR > 3 && $3 ~ /\.(dll|exe)$/ && $3 !~ /Webview2/ { $5 = ver } { print }' \
+awk -F'\t' -v OFS='\t' -v ver="$version.0" 'NR > 3 && $3 ~ /\.(dll|exe)$/ && $3 !~ /Webview2|symbioticport/ { $5 = ver } { print }' \
     "$idt/File.idt" > "$idt/File.new" && mv "$idt/File.new" "$idt/File.idt"
 msibuild "$out" -i "$idt/File.idt"
 # wixl writes the PATH entry as "=PATH" whatever Permanent says; without the "-" Windows Installer

@@ -39,6 +39,7 @@
        same file), and the registrations are not offered (no IVI shared components exist for it). -->
   <?if $(var.Arch) = "arm64" ?>
   <?define RegLevel = "0" ?>
+  <!-- Nor the virtual COM port driver: Windows on Arm refuses a driver package signed on the machine itself. -->
   <?else ?>
   <?define RegLevel = "1000" ?>
   <?endif ?>
@@ -113,6 +114,24 @@
                             Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes" />
             <ServiceControl Id="BindService" Name="SymbioticBind" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
           </Component>
+          <!-- The service that makes the virtual COM ports vports.conf lists (symbiotic-ports.rs), with the driver they are devices of. -->
+          <Component Id="PortsService" Guid="7E508EC4-976A-4C20-8F1E-025B3EA2727E" Win64="yes">
+            <File Id="symbiotic_ports.exe" Source="$(var.Src)/symbiotic-ports.exe" KeyPath="yes" />
+            <ServiceInstall Id="PortsService" Name="SymbioticPorts" DisplayName="Symbiotic virtual COM ports"
+                            Description="Makes the virtual COM ports through which programs without VISA reach instruments, for Viper488 Symbiotic VISA."
+                            Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes" />
+            <ServiceControl Id="PortsService" Name="SymbioticPorts" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          </Component>
+          <Directory Id="PortDriverDir" Name="port-driver">
+            <Component Id="PortDriver" Guid="55112049-00C0-4830-9B40-5C740522D59F" Win64="yes">
+              <File Id="symbioticport.dll" Source="$(var.Src)/port-driver/symbioticport.dll" />
+              <File Id="symbioticport.inf" Source="$(var.Src)/port-driver/symbioticport.inf" />
+              <File Id="symbioticport.LICENSE.txt" Name="LICENSE.txt" Source="$(var.Src)/port-driver/LICENSE.txt" />
+              <File Id="symbioticport.NOTICE.txt" Name="NOTICE.txt" Source="$(var.Src)/port-driver/NOTICE.txt" />
+              <RegistryValue Root="$(var.Root)" Key="$(var.Key)" Name="PortDriverDir" Type="string" Value="[PortDriverDir]" KeyPath="yes" />
+              <RemoveFolder Id="RemovePortDriverDir" On="uninstall" />
+            </Component>
+          </Directory>
           <Directory Id="IncludeDir" Name="include">
             <Component Id="Include" Guid="$(var.GuidInclude)" Win64="yes">
               <File Id="visa.h" Source="$(var.Src)/include/visa.h" />
@@ -152,6 +171,7 @@
               <File Id="register_visanet.ps1" Source="$(var.Src)/windows/register-visanet.ps1" />
               <File Id="register_visacom.ps1" Source="$(var.Src)/windows/register-visacom.ps1" />
               <File Id="usbtmc_winusb.ps1" Source="$(var.Src)/windows/usbtmc-winusb.ps1" />
+              <File Id="port_driver.ps1" Source="$(var.Src)/windows/port-driver.ps1" />
               <File Id="webview2_setup.exe" Name="MicrosoftEdgeWebview2Setup.exe" Source="$(var.Src)/windows/MicrosoftEdgeWebview2Setup.exe" />
               <File Id="symbiotic_quiet.exe" Source="$(var.Src)/windows/symbiotic-quiet.exe" />
               <RegistryValue Root="$(var.Root)" Key="$(var.Key)" Name="Scripts" Type="string" Value="[ScriptsDir]" KeyPath="yes" />
@@ -212,6 +232,12 @@
          take away as a package of ours had, and an instrument left on WinUSB would stay out of a vendor VISA's reach.
          symbiotic-bind release stops the service first, gives each device node it bound back to the driver Windows chooses
          (or forgets one not plugged in), and removes HKLM\SOFTWARE\Viper488\Symbiotic\WinUsb. -->
+    <!-- The virtual COM port driver (port-driver.ps1): signed here by a certificate made here, which the machine then trusts as a
+         root; hence off by default and said on the page. A failure is logged (Logs\Symbiotic\port-driver.log) and does not stop
+         the install: everything else works without it, and symbiotic-ctl port says that the driver is not installed. -->
+    <CustomAction Id="InstallPortDriver" Property="QUIET" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[ScriptsDir]port-driver.ps1&quot; -From &quot;[PortDriverDir].&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="ReleasePorts" Property="QUIET" ExeCommand="&quot;[INSTALLDIR]symbiotic-ports.exe&quot; release" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UninstallPortDriver" Property="QUIET" ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[ScriptsDir]port-driver.ps1&quot; -Uninstall" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="ReleaseDevices" Property="QUIET" ExeCommand="&quot;[INSTALLDIR]symbiotic-bind.exe&quot; release" Execute="deferred" Impersonate="no" Return="ignore" />
     <!-- Where register-visa.ps1 of versions before 0.1.311 kept its registry backups (windows\regbackup): taken away on
          uninstall by RemoveFile rows build_msi.sh adds, since wixl writes no RemoveFile element. It keeps them under
@@ -246,12 +272,16 @@
       <Custom Action="UnregisterCom" Sequence="1507">(&amp;RegisterVisaCom=2) AND (!RegisterVisaCom=3) AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="UninstallUsbtmc" Sequence="1508">(&amp;UsbtmcWinUsb=2) AND (!UsbtmcWinUsb=3) AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="ReleaseDevices" Sequence="1509">(&amp;UsbtmcWinUsb=2) AND (!UsbtmcWinUsb=3) AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="ReleasePorts" Sequence="1511">(&amp;VirtualPorts=2) AND (!VirtualPorts=3) AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="UninstallPortDriver" Sequence="1512">(&amp;VirtualPorts=2) AND (!VirtualPorts=3) AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="OpenData" After="InstallFiles">NOT REMOVE</Custom>
       <Custom Action="RegisterIvi" After="OpenData">&amp;RegisterVisa=3</Custom>
       <Custom Action="RegisterNet" After="RegisterIvi">&amp;RegisterVisaNet=3</Custom>
       <Custom Action="RegisterCom" After="RegisterNet">&amp;RegisterVisaCom=3</Custom>
       <Custom Action="RemoveOldUsbtmc" After="RegisterCom">&amp;UsbtmcWinUsb=3</Custom>
-      <Custom Action="InstallWebView2" After="RemoveOldUsbtmc">NOT REMOVE AND NOT WEBVIEW2_MACHINE AND NOT WEBVIEW2_USER</Custom>
+      <!-- A repair too, where the feature's action is "reinstall" and not 3: the script does nothing if driver and certificate are there. -->
+      <Custom Action="InstallPortDriver" After="RemoveOldUsbtmc">&amp;VirtualPorts=3 OR (REINSTALL AND !VirtualPorts=3)</Custom>
+      <Custom Action="InstallWebView2" After="InstallPortDriver">NOT REMOVE AND NOT WEBVIEW2_MACHINE AND NOT WEBVIEW2_USER</Custom>
       <RemoveFolders Sequence="3600" />
     </InstallExecuteSequence>
 
@@ -268,6 +298,8 @@
     </Feature>
     <Feature Id="UsbtmcWinUsb" Title="Devices without a driver on WinUSB" Level="1" AllowAdvertise="no"
              Description="A service gives USB instruments and GPIB adapters that have no driver Windows' own WinUSB driver when they are plugged in, so this VISA can use them; those on a vendor's driver keep it."><ComponentRef Id="BindService" /></Feature>
+    <Feature Id="VirtualPorts" Title="Virtual COM ports" Level="$(var.RegLevel)" AllowAdvertise="no"
+             Description="Gives a GPIB or USB instrument a COM port of its own, for programs without VISA. Adds a driver, and a root certificate made on this computer to sign it (its private key is deleted at once)."><ComponentRef Id="PortsService" /><ComponentRef Id="PortDriver" /></Feature>
     <Feature Id="RegisterVisa" Title="Register with the IVI VISA router" Level="$(var.RegLevel)" AllowAdvertise="no"
              Description="Programs that load visa64.dll or visa32.dll by name find this VISA through the IVI VISA router. Programs that scan every VISA's instruments then reach yours too."><ComponentRef Id="RegIvi" /></Feature>
     <Feature Id="RegisterVisaNet" Title="Register the VISA.NET implementation" Level="$(var.RegLevel)" AllowAdvertise="no"

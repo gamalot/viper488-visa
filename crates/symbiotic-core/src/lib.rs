@@ -43,6 +43,8 @@ pub mod speedconf;
 pub mod usbtmc;
 pub mod vport;
 #[cfg(windows)]
+pub mod windev;
+#[cfg(windows)]
 mod usbtmc_ivi;
 #[cfg(target_os = "linux")]
 mod usbtmc_linux;

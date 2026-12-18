@@ -12,6 +12,8 @@ fn main() {
         ("symbioticd", "Viper488 Symbiotic VISA daemon"),
         ("symbiotic-ctl", "Viper488 Symbiotic VISA control tool"),
         ("symbiotic-probe", "Viper488 adapter probe"),
+        ("symbiotic-bind", "Viper488 Symbiotic VISA WinUSB binding service"),
+        ("symbiotic-ports", "Viper488 Symbiotic VISA virtual COM port service"),
         ("symbiotic-quiet", "Viper488 Symbiotic VISA installer helper"),
     ] {
         winres_embed(&format!("rustc-link-arg-bin={bin}"), bin, &format!("{bin}.exe"), description, VFT_APP);
