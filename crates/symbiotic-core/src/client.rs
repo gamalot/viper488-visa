@@ -175,6 +175,24 @@ impl UsbListed {
     }
 }
 
+/// A USB_LIST answer.
+pub(crate) fn parse_usb_list(data: &[u8]) -> Vec<UsbListed> {
+    String::from_utf8_lossy(data)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let (vid, pid, serial, product) = (f.next()?, f.next()?, f.next()?, f.next().unwrap_or(""));
+            Some(UsbListed {
+                vid: u16::from_str_radix(vid, 16).ok()?,
+                pid: u16::from_str_radix(pid, 16).ok()?,
+                serial: serial.to_string(),
+                product: product.to_string(),
+                present: f.next() != Some("absent"),
+            })
+        })
+        .collect()
+}
+
 /// One board number, as `list` answers it.
 #[derive(Debug, Clone)]
 pub struct Listed {
@@ -467,21 +485,7 @@ impl Client {
     /// Every USBTMC instrument number the daemon has given out, in order, and whether its
     /// instrument is attached now (numbers stay put, as board numbers do).
     pub fn usb_list(&mut self) -> Result<Vec<UsbListed>, Error> {
-        let r = self.simple(op::USB_LIST, 0, 0)?;
-        Ok(String::from_utf8_lossy(&r.data)
-            .lines()
-            .filter_map(|l| {
-                let mut f = l.split('\t');
-                let (vid, pid, serial, product) = (f.next()?, f.next()?, f.next()?, f.next().unwrap_or(""));
-                Some(UsbListed {
-                    vid: u16::from_str_radix(vid, 16).ok()?,
-                    pid: u16::from_str_radix(pid, 16).ok()?,
-                    serial: serial.to_string(),
-                    product: product.to_string(),
-                    present: f.next() != Some("absent"),
-                })
-            })
-            .collect())
+        Ok(parse_usb_list(&self.simple(op::USB_LIST, 0, 0)?.data))
     }
 
     /// Open USBTMC instrument `n` in the daemon, if it is not open yet: whether that worked, and
@@ -738,8 +742,9 @@ impl Client {
 }
 
 /// Have the daemon read `share.conf` again by restarting it, but only if no program is using it. `start`: also start
-/// one if none runs. Returns a message saying what happened.
+/// one if none runs, as virtual serial ports also ask. Returns a message saying what happened.
 pub fn restart_daemon_if_idle(start: bool) -> String {
+    let start = start || crate::vport::wanted();
     let Ok(mut c) = Client::connect_existing() else {
         if !start {
             return "no daemon is running; the next one reads the new setting".to_string();

@@ -962,6 +962,7 @@ fn stop_on_signal(st: Arc<State>, listener: Arc<Listener>) {
 /// Leave the adapters the way a clean close does (each one's Drop aborts what is outstanding and resets its chip), then
 /// the channel; `process::exit` would skip the destructors.
 fn exit_clean(st: &State, listener: &Listener) -> ! {
+    crate::vport::cleanup();
     release_hardware(st);
     listener.cleanup();
     std::process::exit(0)
@@ -1163,8 +1164,8 @@ impl Conn {
     }
 }
 
-/// The daemon as the machines of a sharing group see it (share/peer.rs): each peer connection is
-/// a client like a local one, with its own locks and subscriptions.
+/// The daemon as the machines of a sharing group (share/peer.rs) and its own virtual serial ports (vport.rs) see it: each
+/// peer connection, and each port a program has open, is a client like a local one, with its own locks and subscriptions.
 struct Bridge {
     st: Arc<State>,
     subs: Mutex<HashMap<u64, Vec<u32>>>,
@@ -1567,7 +1568,8 @@ pub fn run(idle: Duration) -> io::Result<()> {
     let t0 = Instant::now();
     let last = Arc::new(AtomicU64::new(0));
 
-    let resident = start_sharing(&st);
+    let sharing = start_sharing(&st);
+    crate::vport::start(Arc::new(Bridge { st: st.clone(), subs: Mutex::new(HashMap::new()) }));
     let sm = st.clone();
     std::thread::spawn(move || monitor(sm));
     let sw = st.clone();
@@ -1582,6 +1584,7 @@ pub fn run(idle: Duration) -> io::Result<()> {
         loop {
             std::thread::sleep(Duration::from_millis(100));
             let quiet = now_ms(t0).saturating_sub(la.load(Ordering::SeqCst));
+            let resident = sharing || crate::vport::active();
             if !resident && a.load(Ordering::SeqCst) == 0 && quiet > idle.as_millis() as u64 {
                 log("idle, exiting");
                 exit_clean(&sw, &l);

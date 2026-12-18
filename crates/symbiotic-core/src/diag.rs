@@ -109,6 +109,7 @@ fn config_files() -> Vec<(&'static str, Option<PathBuf>)> {
         ("speed.conf", crate::speedconf::path()),
         ("ren.conf", crate::renconf::path()),
         ("daemon.conf", crate::daemonconf::path()),
+        ("vports.conf", crate::vport::path()),
         ("features.conf", crate::features::path()),
         ("share.conf", crate::share::conf::ShareConf::path()),
         ("shares.conf", crate::share::conf::shares_path()),

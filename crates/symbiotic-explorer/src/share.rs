@@ -293,7 +293,7 @@ pub async fn share_set(on: bool) -> Result<String, String> {
         }
         c.share = on;
         c.save(&path).map_err(|e| e.to_string())?;
-        let login = match autostart::set(on || c.registry_listen.is_some()) {
+        let login = match autostart::settle(on || c.registry_listen.is_some()) {
             Ok(m) => m,
             Err(e) => e,
         };

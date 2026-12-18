@@ -14,6 +14,12 @@ pub enum State {
     Unsupported(String),
 }
 
+/// Start at login if something needs the daemon there without a program asking for it: `serving` (this machine serves its
+/// group, or runs the registry), or a virtual serial port (vport.rs).
+pub fn settle(serving: bool) -> Result<String, String> {
+    set(serving || crate::vport::wanted())
+}
+
 /// The daemon to start: beside the running program, else its application bundle's (macOS), else an install's directory.
 pub fn daemon_exe() -> Result<PathBuf, String> {
     let name = if cfg!(windows) { "symbioticd.exe" } else { "symbioticd" };
@@ -30,7 +36,7 @@ pub fn daemon_exe() -> Result<PathBuf, String> {
 /// the channel": the one wanted is running, which is success, and is not tried again.
 pub fn unit_text(exe: &str) -> String {
     format!(
-        "[Unit]\nDescription=Symbiotic VISA daemon (serves this machine's shared aliases to its group)\n\n\
+        "[Unit]\nDescription=Symbiotic VISA daemon (keeps this machine's shared aliases and virtual serial ports)\n\n\
          [Service]\nExecStart={}\nRestart=on-failure\nSuccessExitStatus=2\n\n\
          [Install]\nWantedBy=default.target\n",
         systemd_quote(exe)
@@ -171,7 +177,6 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
-    use std::process::Command;
 
     fn plist_path() -> Option<PathBuf> {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/LaunchAgents/com.viper488.symbiotic.plist"))
@@ -183,7 +188,6 @@ mod imp {
 
     pub fn set(on: bool) -> Result<String, String> {
         let p = plist_path().ok_or("no HOME")?;
-        let domain = format!("gui/{}", unsafe { libc::getuid() });
         if on {
             // launchd keeps a program that is not an application bundle's main program out of the local network, so
             // only the daemon of Symbiotic.app (its helper bundle) can reach the registry.
@@ -193,17 +197,16 @@ mod imp {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
             std::fs::write(&p, plist_text(&exe.to_string_lossy())).map_err(|e| e.to_string())?;
-            // Takes effect at the next login; bootstrapping now would start a second daemon.
-            let _ = Command::new("launchctl").args(["bootout", &domain, &p.to_string_lossy()]).output();
+            // Takes effect at the next login. No launchctl: bootstrap would start a second daemon now, and bootout would
+            // kill the one launchd started, with the sessions and the ports programs have open on it.
             Ok(match bundled {
-                true => format!("the daemon starts when you log in ({}). The first time, macOS asks at the screen whether Symbiotic may use the local network: allow it", p.display()),
+                true => format!("the daemon starts when you log in ({}). If it shares aliases, macOS asks at the screen, the first time, whether Symbiotic may use the local network: allow it", p.display()),
                 false => format!(
-                    "the daemon starts when you log in ({}), but started by launchd outside Symbiotic.app it cannot reach the local network; install Symbiotic.app and turn this on again",
+                    "the daemon starts when you log in ({}), but started by launchd outside Symbiotic.app it cannot reach the local network, which alias sharing needs; install Symbiotic.app and turn this on again for that",
                     p.display()
                 ),
             })
         } else {
-            let _ = Command::new("launchctl").args(["bootout", &domain, &p.to_string_lossy()]).output();
             let _ = std::fs::remove_file(&p);
             Ok("the daemon no longer starts at login".into())
         }

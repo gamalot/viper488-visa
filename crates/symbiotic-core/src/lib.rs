@@ -41,6 +41,7 @@ pub mod server;
 pub mod share;
 pub mod speedconf;
 pub mod usbtmc;
+pub mod vport;
 #[cfg(windows)]
 mod usbtmc_ivi;
 #[cfg(target_os = "linux")]

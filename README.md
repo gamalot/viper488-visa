@@ -135,6 +135,15 @@ while the port is open. How a read or write ends (`VI_ATTR_ASRL_END_IN`/`END_OUT
 `VI_PROT_4882_STRS`, `viReadSTB`, `viAssertTrigger` and `viClear` send `*STB?`, `*TRG` and `*CLS`;
 otherwise `viClear` sends a break.
 
+## Virtual serial ports (Linux and macOS)
+
+For a program that knows serial ports and not VISA, `symbiotic-ctl port add k2000 GPIB0::16::INSTR` makes the
+instrument the serial port `~/.symbiotic/ports/k2000` (a pseudo-terminal the daemon keeps; GPIB and USBTMC
+instruments). A line goes to the instrument; one with a `?` outside quotes is a query, whose answer comes back. The
+baud rate does not matter; take 8 data bits and no parity. The port is not in a program's list of ports: type its
+path. `symbiotic-ctl log` says why a query got no answer, and `symbiotic-ctl port remove k2000` takes the port away.
+While there is a port the daemon keeps running and starts when you log in.
+
 ## The VISA API
 
 - **Every VPP-4.3 function** is declared (`include/visa.h`) and exported. What this runtime cannot do --
@@ -227,6 +236,7 @@ the daemon opens that adapter), the LAN instrument list, the bridges and the ali
     symbiotic-ctl lan scan                                   # find LAN instruments now
     symbiotic-ctl usb                                        # the USBTMC instruments, and which are ours
     symbiotic-ctl serial                                     # the serial ports (opens none)
+    symbiotic-ctl port add k2000 GPIB0::16::INSTR            # an instrument as a virtual serial port (Linux, macOS)
     symbiotic-ctl serial set COM3 baud=115200 [data= parity= stop= flow=]   # a port's default settings
     symbiotic-ctl bridge [list | add COMn [prologix|ar488] | remove COMn]   # Prologix/AR488 bridges
     symbiotic-ctl alias [list | add NAME RESOURCE | remove NAME | bind NAME | unbind NAME]   # aliases: viOpen("DMM")
