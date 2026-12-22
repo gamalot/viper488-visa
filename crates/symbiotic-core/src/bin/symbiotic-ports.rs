@@ -7,9 +7,15 @@
 //!     symbiotic-ports list       the ports made
 //!     symbiotic-ports release    stop the service and take every port away (the MSI's uninstall)
 //!
-//! Every user can write vports.conf, so all that is taken from it is which COM numbers there are to be: a port is only ever
+//! On Linux the same program is the helper that puts the daemon's ports in /dev (devlinks.rs), which only root may write. The
+//! package's symbiotic-ports.path starts it when a port is asked for, and it exits when there is none:
+//!
+//!     symbiotic-ports            keep /dev/symbiotic-<name> like the requests in /run/symbiotic-ports, until there are none
+//!     symbiotic-ports release    take every such link away
+//!
+//! On Windows, every user can write vports.conf, so all that is taken from it is which COM numbers there are to be: a port is only ever
 //! made as, or removed from, ROOT\SYMBIOTICPORT\COMn, a number another device has is left to it, and there are 32 at most.
-//! Log: %SystemRoot%\Logs\Symbiotic\ports.log. Windows only; elsewhere it says so.
+//! Log: %SystemRoot%\Logs\Symbiotic\ports.log. On macOS there is nothing for it to do.
 
 #[cfg(windows)]
 fn main() {
@@ -32,9 +38,38 @@ fn main() {
     std::process::exit(code);
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn main() {
-    eprintln!("symbiotic-ports is for Windows: elsewhere the daemon makes the ports itself");
+    use std::time::{Duration, Instant};
+    use symbiotic_core::devlinks::{Links, REQUESTS};
+    /// How long it stays with nothing to do: a port changed again and again must not look to systemd like a service that fails.
+    const IDLE: Duration = Duration::from_secs(10);
+    let mut links = Links::new(REQUESTS.as_ref(), "/dev".as_ref(), |m| println!("{m}"));
+    match std::env::args().skip(1).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] => {}
+        ["release"] => return links.release(),
+        _ => {
+            eprintln!("usage: symbiotic-ports [release] (no argument: what symbiotic-ports.service runs)");
+            std::process::exit(2);
+        }
+    }
+    let mut asked = Instant::now();
+    while asked.elapsed() < IDLE {
+        match links.pass() {
+            Ok(true) => asked = Instant::now(),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("{REQUESTS}: {e}");
+                std::process::exit(1);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("symbiotic-ports is for Windows and Linux: here the daemon makes the ports itself");
     std::process::exit(1);
 }
 

@@ -1,0 +1,8 @@
+[Unit]
+Description=Symbiotic VISA: a virtual serial port is asked for
+
+[Path]
+DirectoryNotEmpty=/run/symbiotic-ports
+
+[Install]
+WantedBy=paths.target

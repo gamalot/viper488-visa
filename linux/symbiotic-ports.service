@@ -1,0 +1,18 @@
+[Unit]
+Description=Symbiotic VISA: virtual serial ports in /dev
+
+# Started by symbiotic-ports.path; exits when no port is asked for. Root, since only root can write /dev, and with nothing else of
+# root's: it reads one directory anyone can write, and makes and removes links in /dev. CAP_FOWNER is for removing a killed
+# daemon's request from that directory, which is sticky.
+[Service]
+ExecStart=/usr/lib/symbiotic/symbiotic-ports
+ExecStopPost=/usr/lib/symbiotic/symbiotic-ports release
+CapabilityBoundingSet=CAP_FOWNER
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/symbiotic-ports
+ProtectHome=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

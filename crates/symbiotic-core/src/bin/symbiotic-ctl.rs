@@ -663,6 +663,11 @@ fn port(args: &[String]) {
         let (at, trouble) = {
             let link = p.link().map(|l| l.display().to_string()).unwrap_or_default();
             let there = std::fs::symlink_metadata(&link).is_ok();
+            #[cfg(target_os = "linux")]
+            let link = match std::fs::read_link(&link).ok().and_then(|t| symbiotic_core::devlinks::made(&p.name, &t)) {
+                Some(dev) => format!("{link}  {}", dev.display()),
+                None => link,
+            };
             (link, (!there).then(|| "not there: symbiotic-ctl log says why, if the daemon runs".to_string()))
         };
         let trouble = trouble.map(|t| format!("  ({t})")).unwrap_or_default();
@@ -718,6 +723,17 @@ fn port(args: &[String]) {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if there() {
                 break;
+            }
+        }
+        // The helper that puts it in /dev looks once a second, and may have to be started.
+        #[cfg(target_os = "linux")]
+        if std::path::Path::new(symbiotic_core::devlinks::REQUESTS).is_dir() {
+            let made = || p.link().and_then(|l| std::fs::read_link(l).ok()).is_some_and(|t| symbiotic_core::devlinks::made(&p.name, &t).is_some());
+            for _ in 0..25 {
+                if made() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
         drop(c);

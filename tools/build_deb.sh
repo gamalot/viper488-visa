@@ -21,12 +21,12 @@ VERSION="0.1.${SYMBIOTIC_BUILD:-$(git rev-list --count HEAD)}"
 OUT="target/symbiotic-visa-${VERSION}-linux-${ARCH}.deb"
 
 # Two runs: --bin would filter the other packages' targets out as well.
-cargo zigbuild -q --release --target "$TARGET.$GLIBC" -p symbiotic-core --bin symbioticd --bin symbiotic-ctl
+cargo zigbuild -q --release --target "$TARGET.$GLIBC" -p symbiotic-core --bin symbioticd --bin symbiotic-ctl --bin symbiotic-ports
 cargo zigbuild -q --release --target "$TARGET.$GLIBC" -p symbiotic-visa -p symbiotic-explorer
 REL="target/$TARGET/release"
 
 # What the binaries need of glibc: nothing past $GLIBC, or the package would not install where it says.
-for f in "$REL"/{libvisa64.so,symbioticd,symbiotic-ctl,symbiotic-explorer}; do
+for f in "$REL"/{libvisa64.so,symbioticd,symbiotic-ctl,symbiotic-ports,symbiotic-explorer}; do
     need=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
     if [ "$(printf '%s\n%s\n' "$need" "$GLIBC" | sort -V | tail -1)" != "$GLIBC" ]; then
         echo "$f needs glibc $need, more than $GLIBC" >&2
@@ -42,12 +42,17 @@ install -d "$lib" "$root/usr/bin" "$root/usr/include/symbiotic" "$root/usr/lib/u
     "$root/usr/share/applications" "$root/usr/share/icons/hicolor/512x512/apps" \
     "$root/usr/share/doc/viper488-symbiotic-visa" "$root/DEBIAN"
 install -m 0644 "$REL/libvisa64.so" "$lib/"
-install -m 0755 "$REL/symbioticd" "$REL/symbiotic-ctl" "$REL/symbiotic-explorer" "$lib/"
+install -m 0755 "$REL/symbioticd" "$REL/symbiotic-ctl" "$REL/symbiotic-ports" "$REL/symbiotic-explorer" "$lib/"
 strip --strip-unneeded "$lib"/*
 ln -s ../lib/symbiotic/symbiotic-ctl "$root/usr/bin/symbiotic-ctl"
 ln -s ../lib/symbiotic/symbiotic-explorer "$root/usr/bin/symbiotic-explorer"
 install -m 0644 include/visa.h include/visatype.h "$root/usr/include/symbiotic/"
 install -m 0644 linux/70-symbiotic.rules "$root/usr/lib/udev/rules.d/"
+# The helper that puts virtual serial ports in /dev. Its path unit is on by the package's own link, which `systemctl mask` overrides.
+install -d "$root/usr/lib/systemd/system/paths.target.wants" "$root/usr/lib/tmpfiles.d"
+install -m 0644 linux/symbiotic-ports.path linux/symbiotic-ports.service "$root/usr/lib/systemd/system/"
+ln -s ../symbiotic-ports.path "$root/usr/lib/systemd/system/paths.target.wants/symbiotic-ports.path"
+install -m 0644 linux/symbiotic-ports.tmpfiles "$root/usr/lib/tmpfiles.d/symbiotic-ports.conf"
 install -d "$root/usr/share/viper488-symbiotic-visa"
 install -m 0644 linux/71-symbiotic-everyone.rules "$root/usr/share/viper488-symbiotic-visa/"   # postinst puts it in /etc where wanted
 install -m 0644 linux/symbiotic-explorer.desktop "$root/usr/share/applications/"

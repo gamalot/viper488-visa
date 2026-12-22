@@ -7,6 +7,9 @@
 //! rest of the daemon a port a program has open is a connection like any other (`PeerHost`): VISA's
 //! locks hold for it, and `clients` shows it.
 //!
+//! On Linux the package's helper also gives it a name in /dev, `symbiotic-<name>`, where programs that list ports look
+//! (devlinks.rs).
+//!
 //! On Windows a port is a COM port of our own driver (windows/port-driver), one per instrument (`<name>.com = COM20`): the
 //! service `SymbioticPorts` (bin/symbiotic-ports.rs) makes the ones the file lists, the program opens COM20, and the daemon the
 //! driver's other end, which is no port and no socket.
@@ -75,7 +78,7 @@ impl Port {
 }
 
 /// A port's name is a file name and a key of `vports.conf`.
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     let ok = (1..=64).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
     if ok { Ok(()) } else { Err(format!("a port's name is letters, digits, '-' and '_', not {name:?}")) }
 }
@@ -490,6 +493,18 @@ mod pty {
         }
     }
 
+    /// Where a port is asked for in /dev, if the package's helper is there to make it (devlinks.rs). Not by a daemon with a
+    /// configuration of its own: that is a test's.
+    #[cfg(target_os = "linux")]
+    fn requests() -> Option<PathBuf> {
+        let d = Path::new(crate::devlinks::REQUESTS);
+        (std::env::var_os("SYMBIOTIC_CONFIG_DIR").is_none() && d.is_dir()).then(|| d.into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn requests() -> Option<PathBuf> {
+        None
+    }
+
     /// Remove `link` if it is still the one that points to `to`.
     fn unlink(link: &Path, to: &Path) {
         if std::fs::read_link(link).is_ok_and(|t| t == to) {
@@ -499,7 +514,8 @@ mod pty {
 
     /// Take away the links a killed daemon left: their terminals may be somebody else's by now.
     pub fn tidy() {
-        for e in dir().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        // In the directory of requests are other users' too: those the system does not let us remove.
+        for e in [dir(), requests()].into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
             if std::fs::read_link(e.path()).is_ok_and(|t| t.to_string_lossy().starts_with(SLAVES)) {
                 let _ = std::fs::remove_file(e.path());
             }
@@ -510,14 +526,18 @@ mod pty {
     pub fn make(port: &Port) -> io::Result<(Linked, String)> {
         let pty = Pty::open()?;
         let link = Link::make(port, &pty.slave)?;
-        let at = format!("{} ({})", link.0.display(), pty.slave.display());
-        Ok((Linked { pty, _link: link }, at))
+        let mut at = format!("{} ({})", link.0.display(), pty.slave.display());
+        let asked = requests().and_then(|d| {
+            let r = Link::at(d.join(&port.name), &pty.slave);
+            r.inspect_err(|e| at += &format!(", with no link in /dev ({e}: another user may have a port of this name)")).ok()
+        });
+        Ok((Linked { pty, _links: (link, asked) }, at))
     }
 
-    /// A pseudo-terminal with its link.
+    /// A pseudo-terminal with its link, and the request for one in /dev.
     pub struct Linked {
         pty: Pty,
-        _link: Link,
+        _links: (Link, Option<Link>),
     }
 
     impl End for Linked {
@@ -540,15 +560,19 @@ mod pty {
 
     impl Link {
         fn make(port: &Port, to: &Path) -> io::Result<Link> {
-            use std::os::unix::fs::{symlink, DirBuilderExt};
+            use std::os::unix::fs::DirBuilderExt;
             let link = port.link().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory"))?;
             if let Some(d) = link.parent() {
                 std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
             }
+            Link::at(link, to)
+        }
+
+        fn at(link: PathBuf, to: &Path) -> io::Result<Link> {
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 std::fs::remove_file(&link)?;
             }
-            symlink(to, &link).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", link.display())))?; // a file of the user's there stays
+            std::os::unix::fs::symlink(to, &link).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", link.display())))?; // a file of the user's there stays
             LINKS.lock().unwrap_or_else(PoisonError::into_inner).push((link.clone(), to.to_path_buf()));
             Ok(Link(link, to.to_path_buf()))
         }

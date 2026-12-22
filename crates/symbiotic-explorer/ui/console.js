@@ -44,6 +44,17 @@ function setBusy(b) {
   renderLog();
 }
 
+// Whether a command has an answer to read: a "?" outside a quoted string (`is_query` of vport.rs is the same rule).
+function asks(command) {
+  let quote = null;
+  for (const ch of command) {
+    if (quote) { if (ch === quote) quote = null; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "?") return true;
+  }
+  return false;
+}
+
 // `text`: what to send instead of what is typed (the SYST:ERR? button), which is then left as it is.
 async function run(op, text) {
   if (c.busy) return;
@@ -195,8 +206,8 @@ function build() {
   const cmd = el("input", { type: "text", class: "mono", placeholder: t("console.placeholder"), "aria-label": t("console.command"), spellcheck: "false", autocomplete: "off" });
   cmd.value = typed;
   cmd.addEventListener("keydown", e => {
-    // Enter writes, Ctrl+Enter (Cmd+Enter) queries.
-    if (e.key === "Enter") { e.preventDefault(); run(e.ctrlKey || e.metaKey ? "query" : "write"); return; }
+    // Enter queries when the command asks something and writes when it does not; Ctrl+Enter (Cmd+Enter) always queries.
+    if (e.key === "Enter") { e.preventDefault(); run(e.ctrlKey || e.metaKey || asks(cmd.value) ? "query" : "write"); return; }
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     if (!c.history.length) return;
     e.preventDefault();

@@ -18,6 +18,12 @@ if [ "$1" = configure ] && command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules 2>/dev/null || true
     udevadm trigger --subsystem-match=usb --action=change 2>/dev/null || true
 fi
+# The helper that puts virtual serial ports in /dev, before the daemons that ask it (no systemd in a container: not an error).
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemd-tmpfiles --create symbiotic-ports.conf || true
+    systemctl daemon-reload || true
+    systemctl restart symbiotic-ports.path || true
+fi
 # The daemons prerm stopped come back: each signed-in user whose own symbiotic service is enabled
 # (autostart.rs, `symbiotic-ctl share autostart on`) has it started again. Their service manager
 # counts that SIGTERM as a clean end and would not restart it, and nobody would serve their shared

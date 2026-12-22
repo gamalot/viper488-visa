@@ -41,6 +41,8 @@ pub mod server;
 pub mod share;
 pub mod speedconf;
 pub mod usbtmc;
+#[cfg(target_os = "linux")]
+pub mod devlinks;
 pub mod vport;
 #[cfg(windows)]
 pub mod windev;

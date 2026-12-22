@@ -3,4 +3,8 @@
 # otherwise go on serving the new library.
 set -e
 pkill -x symbioticd 2>/dev/null || true
+# Then the helper: the path unit first, or it would start it again. It takes its links in /dev away.
+if [ -d /run/systemd/system ]; then
+    systemctl stop symbiotic-ports.path symbiotic-ports.service 2>/dev/null || true
+fi
 exit 0

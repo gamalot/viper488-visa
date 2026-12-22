@@ -140,8 +140,9 @@ otherwise `viClear` sends a break.
 For a program that knows serial ports and not VISA, `symbiotic-ctl port add k2000 GPIB0::16::INSTR` gives a GPIB or
 USBTMC instrument a serial port of its own:
 
-- **Linux and macOS**: `~/.symbiotic/ports/k2000`, a pseudo-terminal the daemon keeps. It is not in a program's list of
-  ports: type its path. It has no CTS or DSR lines.
+- **Linux and macOS**: `~/.symbiotic/ports/k2000`, a pseudo-terminal the daemon keeps. Type its path into
+  the program. With the Linux package it is also `/dev/symbiotic-k2000`, where programs that list the serial ports in `/dev`
+  find it. It has no CTS or DSR lines.
 - **Windows**: a COM port, the lowest one free or the one `com=COM20` asks for, there again after a restart. It needs the
   installer's feature **Virtual COM ports** (see [Installing](#installing)), then no administrator rights.
 
@@ -320,7 +321,8 @@ newer; arm64 needs a 64-bit system, and is tested on a Raspberry Pi 5):
 It installs `libvisa64.so`, the daemon, `symbiotic-ctl` and `symbiotic-explorer` in `/usr/lib/symbiotic`, links
 the two programs into `/usr/bin`, the headers into `/usr/include/symbiotic`, a menu entry (Symbiotic Explorer
 needs WebKitGTK 4.1) and the udev rules that let an ordinary user's daemon open the USB devices (the four adapters
-and any USBTMC instrument; no kernel driver is unbound). It does not take the system's `libvisa.so` name, so
+and any USBTMC instrument; no kernel driver is unbound), and a systemd unit, `symbiotic-ports.path`, whose root
+helper links virtual serial ports into `/dev` and runs only while there is one. It does not take the system's `libvisa.so` name, so
 give pyvisa the path: `pyvisa.ResourceManager("/usr/lib/symbiotic/libvisa64.so")`. Serial ports need the
 user in `dialout`. Each user's configuration is in `~/.config/symbiotic`; the 82357B's firmware goes in its
 `firmware/`.
